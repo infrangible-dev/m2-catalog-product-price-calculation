@@ -12,6 +12,9 @@ const config = {
     },
     config: {
         mixins: {
+            'Magento_ConfigurableProduct/js/configurable': {
+                'Infrangible_CatalogProductPriceCalculation/js/configurable-mixin': true
+            },
             'Magento_Swatches/js/swatch-renderer': {
                 'Infrangible_CatalogProductPriceCalculation/js/swatch-renderer-mixin': true
             },

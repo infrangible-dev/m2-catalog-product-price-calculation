@@ -1,5 +1,28 @@
 # Changelog
 
+## 4.0.3
+
+### Fixed
+
+- Cart: items of configurable products get the calculated price of the selected product. Before, a discount was calculated
+  from the cheapest product, so expensive ones were sold far too cheap, and prices of a single selected product were not
+  used at all.
+- Cart: the surcharges of custom options are added to the calculated price. Before, they were free.
+- Cart: bundle products with dynamic price get the calculated price. Before, Magento ignored it and the customer paid the
+  normal price.
+- Cart: a discount of a bundle product with fixed price includes the surcharges of the selected products. Before, they were
+  free.
+- Configurable products: a calculation of the configurable product is also shown for the selected product.
+- Configurable products: if several variants have calculated prices, each variant now shows its own one; before, only the
+  ones of one calculation were used. Variants without a calculated price no longer cause JavaScript errors.
+- Configurable products with drop-down lists instead of swatches show the calculated prices of the variants.
+- Bundle products: the price of the selected products shows the calculated price, like the cart. Before, only the cheapest
+  selection was right.
+- The price range of bundle products shows the calculated prices on the product page, also the prices without tax if the
+  store shows both.
+- Simple products with a special price: the crossed out price on the product page is the price without the calculation, as
+  configured by the calculation and already shown for configurable products. Before, it stayed the regular price.
+
 ## 4.0.2
 
 ### Fixed

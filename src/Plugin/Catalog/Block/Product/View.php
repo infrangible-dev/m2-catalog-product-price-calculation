@@ -68,8 +68,13 @@ class View
         if ($product->getTypeId() === Type::TYPE_CODE && $finalPrice instanceof BundleFinalPrice) {
             $prices = is_array($config[ 'prices' ] ?? null) ? $config[ 'prices' ] : [];
 
-            $prices[ 'minPrice' ] = ['amount' => $finalPrice->getMinimalPrice()->getValue(), 'adjustments' => []];
-            $prices[ 'maxPrice' ] = ['amount' => $finalPrice->getMaximalPrice()->getValue(), 'adjustments' => []];
+            $minimalPrice = $finalPrice->getMinimalPrice();
+            $maximalPrice = $finalPrice->getMaximalPrice();
+
+            $prices[ 'baseMinPrice' ] = ['amount' => $minimalPrice->getBaseAmount(), 'adjustments' => []];
+            $prices[ 'minPrice' ] = ['amount' => $minimalPrice->getValue(), 'adjustments' => []];
+            $prices[ 'baseMaxPrice' ] = ['amount' => $maximalPrice->getBaseAmount(), 'adjustments' => []];
+            $prices[ 'maxPrice' ] = ['amount' => $maximalPrice->getValue(), 'adjustments' => []];
 
             $config[ 'prices' ] = $prices;
         }

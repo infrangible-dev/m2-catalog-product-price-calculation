@@ -16,6 +16,7 @@ use Infrangible\CatalogProductPriceCalculation\Model\Calculation\Prices\SimpleFa
 use Infrangible\CatalogProductPriceCalculation\Model\CalculationDataInterface;
 use Infrangible\CatalogProductPriceCalculation\Model\CalculationInterface;
 use Infrangible\CatalogProductPriceCalculation\Model\CalculationsFactory;
+use Magento\Bundle\Model\Product\Price as BundlePrice;
 use Magento\Bundle\Pricing\Price\FinalPrice as BundleFinalPrice;
 use Magento\Catalog\Model\Product;
 use Magento\Catalog\Pricing\Price\FinalPrice;
@@ -30,6 +31,8 @@ use Magento\Framework\Pricing\PriceInfo\Base as PriceInfo;
 use Magento\Quote\Model\Quote\Item;
 use Magento\Quote\Model\Quote\Item\Option;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -183,6 +186,204 @@ class DataTest extends TestCase
                 [],
                 [$this->createCalculation('none', 1, false, new Simple())]
             )
+        );
+    }
+
+    /**
+     * Tests that the item of a configurable product gets the price of the selected product.
+     *
+     * @return void
+     * @throws LocalizedException
+     */
+    public function testUpdateItemPriceUsesSelectedProduct(): void
+    {
+        $selectedProduct = $this->createStub(Product::class);
+
+        $option = $this->createStub(Option::class);
+        $option->method('getProduct')->willReturn($selectedProduct);
+
+        $item = $this->createStub(Item::class);
+        $item->method('getProduct')->willReturn($this->createStub(Product::class));
+        $item->method('getOptionByCode')->willReturnCallback(
+            static fn(string $code): ?Option => $code === 'simple_product' ? $option : null
+        );
+
+        $customPrices = [];
+        $this->collectCustomPrices($item, $customPrices, 'item');
+
+        $prices = new Simple();
+        $prices->setFinalPrice(new Base(45.));
+
+        // a calculation of the configurable product: the price is the one of the selected product
+        $calculation = $this->createMock(CalculationInterface::class);
+        $calculation->method('hasProductCalculation')->willReturnCallback(
+            static fn(Product $product): bool => $product !== $selectedProduct
+        );
+        $calculation->method('isAvailableForQuoteItem')->willReturn(true);
+        $calculation->method('hasQuoteItemQty')->willReturn(true);
+        $calculation->expects($this->once())
+            ->method('getProductPrices')
+            ->with($this->identicalTo($selectedProduct))
+            ->willReturn($prices);
+
+        $this->assertTrue($this->createHelper()->updateItemPriceWithCalculations($item, [], [$calculation]));
+        $this->assertSame(['item' => 45.], $customPrices);
+    }
+
+    /**
+     * Tests that the surcharges of the custom options are added to the calculated price.
+     *
+     * @return void
+     * @throws LocalizedException
+     */
+    public function testUpdateItemPriceAddsOptions(): void
+    {
+        $options = ['option_ids' => $this->createStub(Option::class)];
+
+        $product = $this->createStub(Product::class);
+        $product->method('getCustomOptions')->willReturn($options);
+        $product->method('getFinalPrice')->willReturnOnConsecutiveCalls(40., 30.);
+
+        $item = $this->createStub(Item::class);
+        $item->method('getProduct')->willReturn($product);
+
+        $customPrices = [];
+        $this->collectCustomPrices($item, $customPrices, 'item');
+
+        $prices = new Simple();
+        $prices->setFinalPrice(new Base(20.));
+
+        $this->assertTrue(
+            $this->createHelper()->updateItemPriceWithCalculations(
+                $item,
+                [],
+                [$this->createCalculation('fixed', 1, true, $prices)]
+            )
+        );
+        $this->assertSame(['item' => 30.], $customPrices);
+    }
+
+    /**
+     * Returns the calculation of a bundle product with the expected prices of its products.
+     *
+     * @return array
+     * @phpstan-return array<string, array{float|null, int|null, array<string, float>}>
+     */
+    public static function getBundleCases(): array
+    {
+        return [
+            'discount'                  => [null, 10, ['first' => 18., 'second' => 9.]],
+            'fixed price'               => [25., null, ['first' => 12.5, 'second' => 6.25]],
+            'fixed price with rounding' => [10.01, null, ['first' => 5.01, 'second' => 2.5]]
+        ];
+    }
+
+    /**
+     * Tests that the products of a bundle product with dynamic price get the calculated prices.
+     *
+     * @param float|null $price
+     * @param int|null $discount
+     * @param array $expected
+     * @phpstan-param array<string, float> $expected
+     *
+     * @return void
+     * @throws LocalizedException
+     *
+     * @dataProvider getBundleCases
+     */
+    #[DataProvider('getBundleCases')]
+    public function testUpdateItemPriceOfBundle(?float $price, ?int $discount, array $expected): void
+    {
+        $priceModel = $this->createStub(BundlePrice::class);
+        $priceModel->method('getChildFinalPrice')->willReturnOnConsecutiveCalls(20., 10.);
+
+        $product = $this->createStub(Product::class);
+        $product->method('getPriceModel')->willReturn($priceModel);
+
+        $customPrices = [];
+        $childItems = [];
+
+        foreach (['first' => 1., 'second' => 2.] as $name => $qty) {
+            $childItem = $this->createStub(Item::class);
+            $childItem->method('getProduct')->willReturn($this->createStub(Product::class));
+            $childItem->method('getQty')->willReturn($qty);
+            $this->collectCustomPrices($childItem, $customPrices, $name);
+            $childItems[] = $childItem;
+        }
+
+        $item = $this->createStub(Item::class);
+        $item->method('getProduct')->willReturn($product);
+        $item->method('isChildrenCalculated')->willReturn(true);
+        $item->method('getChildren')->willReturn($childItems);
+
+        $prices = new Simple();
+        $prices->setFinalPrice(new Base($price ?? 36.));
+
+        $calculation = $this->createStub(CalculationWithDataInterface::class);
+        $calculation->method('hasProductCalculation')->willReturn(true);
+        $calculation->method('isAvailableForQuoteItem')->willReturn(true);
+        $calculation->method('hasQuoteItemQty')->willReturn(true);
+        $calculation->method('getProductPrices')->willReturn($prices);
+        $calculation->method('getPrice')->willReturn($price);
+        $calculation->method('getDiscount')->willReturn($discount);
+
+        $this->assertTrue($this->createHelper()->updateItemPriceWithCalculations($item, [], [$calculation]));
+        $this->assertSame($expected, $customPrices);
+    }
+
+    /**
+     * Tests that the discount of a bundle product with fixed price includes the surcharges of the selected products.
+     *
+     * @return void
+     * @throws LocalizedException
+     */
+    public function testUpdateItemPriceOfBundleWithFixedPrice(): void
+    {
+        $product = $this->createStub(Product::class);
+        $product->method('getTypeId')->willReturn('bundle');
+        $product->method('getCustomOptions')->willReturn([]);
+        $product->method('getFinalPrice')->willReturn(110.);
+
+        $item = $this->createStub(Item::class);
+        $item->method('getProduct')->willReturn($product);
+
+        $customPrices = [];
+        $this->collectCustomPrices($item, $customPrices, 'item');
+
+        $prices = new Simple();
+        $prices->setFinalPrice(new Base(90.));
+
+        $calculation = $this->createStub(CalculationWithDataInterface::class);
+        $calculation->method('hasProductCalculation')->willReturn(true);
+        $calculation->method('isAvailableForQuoteItem')->willReturn(true);
+        $calculation->method('hasQuoteItemQty')->willReturn(true);
+        $calculation->method('getProductPrices')->willReturn($prices);
+        $calculation->method('getDiscount')->willReturn(10);
+
+        $this->assertTrue($this->createHelper()->updateItemPriceWithCalculations($item, [], [$calculation]));
+        $this->assertSame(['item' => 99.], $customPrices);
+    }
+
+    /**
+     * Collects the custom prices of the item.
+     *
+     * @param Item&Stub $item
+     * @param array $customPrices
+     * @param string $name
+     * @phpstan-param array<string, mixed> $customPrices
+     *
+     * @return void
+     */
+    private function collectCustomPrices(Item&Stub $item, array &$customPrices, string $name): void
+    {
+        $item->method('setData')->willReturnCallback(
+            static function (string $key, mixed $value = null) use ($item, &$customPrices, $name): Item {
+                if ($key === 'custom_price') {
+                    $customPrices[ $name ] = $value;
+                }
+
+                return $item;
+            }
         );
     }
 

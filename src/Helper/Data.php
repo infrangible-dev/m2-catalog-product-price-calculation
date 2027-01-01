@@ -27,6 +27,7 @@ use Magento\Framework\Pricing\Adjustment\CalculatorInterface;
 use Magento\Framework\Pricing\Amount\AmountFactory;
 use Magento\Framework\Pricing\Amount\AmountInterface;
 use Magento\Quote\Model\Quote\Item;
+use Magento\Quote\Model\Quote\Item\Option;
 
 /**
  * Collects the calculations of other modules, calculates prices and sets the calculated prices of quote items.
@@ -125,12 +126,14 @@ class Data
         $minimalPrice = $calculationPrices->getMinimalPrice();
 
         if ($minimalPrice !== null) {
+            $calculationData[ 'baseMinPrice' ] = $this->getPriceConfig($minimalPrice->getBaseAmount());
             $calculationData[ 'minPrice' ] = $this->getPriceConfig($minimalPrice->getValue());
         }
 
         $maximalPrice = $calculationPrices->getMaximalPrice();
 
         if ($maximalPrice !== null) {
+            $calculationData[ 'baseMaxPrice' ] = $this->getPriceConfig($maximalPrice->getBaseAmount());
             $calculationData[ 'maxPrice' ] = $this->getPriceConfig($maximalPrice->getValue());
         }
 
@@ -194,7 +197,8 @@ class Data
     /**
      * Sets the calculated price of the calculation with the highest priority as custom price of the item.
      *
-     * If no calculation applies any more, the calculated price is removed.
+     * The calculation can be for the product or for the selected product of a configurable one. The price is always
+     * the one of the selected product. If no calculation applies any more, the calculated price is removed.
      *
      * @param Item $item
      * @param Item[] $calculatedItems the items that already have a calculated price
@@ -209,19 +213,38 @@ class Data
             return false;
         }
 
+        $parentItem = $item->getParentItem();
+        $selectedProduct = $this->getSelectedProduct($item);
+
+        if ($parentItem instanceof Item) {
+            if ($this->getSelectedProduct($parentItem) !== null) {
+                // the item of the configurable product has the price
+                $calculations = [];
+            } elseif ($parentItem->getOptionByCode(self::QUOTE_ITEM_OPTION_CODE) !== null) {
+                // the calculation of the bundle product already set the price
+                return false;
+            }
+        }
+
         $product = $item->getProduct();
 
         foreach ($this->getSortedCalculations($calculations) as $calculation) {
-            if ($calculation->hasProductCalculation($product) &&
+            if ($this->hasCalculation($calculation, $product, $selectedProduct) &&
                 $calculation->isAvailableForQuoteItem($item, $calculatedItems) &&
                 $calculation->hasQuoteItemQty($item, $calculatedItems)) {
 
-                $prices = $calculation->getProductPrices($product);
+                if ($item->isChildrenCalculated() && $item->getChildren()) {
+                    $this->setBundlePrices($item, $calculation);
+                } else {
+                    $prices = $calculation->getProductPrices($selectedProduct ?? $product);
 
-                $this->setItemCustomPriceValue(
-                    $item,
-                    $prices->getCatalogPrice() ?? $prices->getFinalPrice()->getValue()
-                );
+                    $this->setItemCustomPriceValue(
+                        $item,
+                        ($this->getFixedBundlePrice($item, $calculation) ??
+                            $prices->getCatalogPrice() ??
+                            $prices->getFinalPrice()->getValue()) + $this->getOptionsPrice($item)
+                    );
+                }
 
                 $item->addOption(
                     new DataObject(
@@ -240,10 +263,201 @@ class Data
         if ($item->getOptionByCode(self::QUOTE_ITEM_OPTION_CODE) !== null) {
             $this->removeItemCustomPrice($item);
 
+            if ($item->isChildrenCalculated()) {
+                foreach ($item->getChildren() as $childItem) {
+                    if ($childItem instanceof Item) {
+                        $this->removeItemCustomPrice($childItem);
+                    }
+                }
+            }
+
             $item->removeOption(self::QUOTE_ITEM_OPTION_CODE);
         }
 
         return false;
+    }
+
+    /**
+     * Checks if the calculation is for the product, or for the selected product of a configurable product.
+     *
+     * @param CalculationInterface $calculation
+     * @param Product $product
+     * @param Product|null $selectedProduct
+     *
+     * @return bool
+     */
+    public function hasCalculation(
+        CalculationInterface $calculation,
+        Product $product,
+        ?Product $selectedProduct
+    ): bool {
+        return $calculation->hasProductCalculation($product) ||
+            ($selectedProduct !== null && $calculation->hasProductCalculation($selectedProduct));
+    }
+
+    /**
+     * Returns the selected product of the item of a configurable product, or null for other items.
+     *
+     * @param Item $item
+     *
+     * @return Product|null
+     */
+    public function getSelectedProduct(Item $item): ?Product
+    {
+        $option = $item->getOptionByCode('simple_product');
+        $product = $option instanceof Option ? $option->getProduct() : null;
+
+        return $product instanceof Product ? $product : null;
+    }
+
+    /**
+     * Returns the surcharge of the custom options of the item in the currency of the store.
+     *
+     * @param Item $item
+     *
+     * @return float
+     */
+    private function getOptionsPrice(Item $item): float
+    {
+        $product = $item->getProduct();
+
+        if (! isset(((array)$product->getCustomOptions())[ 'option_ids' ])) {
+            return 0.;
+        }
+
+        return $this->priceCurrency->roundPrice(
+            $this->priceCurrency->convert((float)$product->getFinalPrice((float)$item->getQty())) -
+                $this->getPriceWithoutOptions($item)
+        );
+    }
+
+    /**
+     * Returns the normal price of the item without its custom options in the currency of the store.
+     *
+     * @param Item $item
+     *
+     * @return float
+     */
+    private function getPriceWithoutOptions(Item $item): float
+    {
+        $product = clone $item->getProduct();
+
+        $options = (array)$product->getCustomOptions();
+        unset($options[ 'option_ids' ]);
+        $product->setCustomOptions($options);
+
+        return $this->priceCurrency->convert((float)$product->getFinalPrice((float)$item->getQty()));
+    }
+
+    /**
+     * Returns the price of a bundle product with fixed price after the discount, or null for other items.
+     *
+     * The discount includes the surcharges of the selected products.
+     *
+     * @param Item $item
+     * @param CalculationInterface $calculation
+     *
+     * @return float|null
+     */
+    private function getFixedBundlePrice(Item $item, CalculationInterface $calculation): ?float
+    {
+        if ($item->getProduct()->getTypeId() !== 'bundle' || ! $calculation instanceof CalculationDataInterface ||
+            $calculation->getPrice() !== null) {
+            return null;
+        }
+
+        return $this->priceCurrency->roundPrice(
+            $this->getPriceWithoutOptions($item) * $this->getDiscountFactor($calculation->getDiscount() ?? 0)
+        );
+    }
+
+    /**
+     * Sets the calculated prices of the selected products of a bundle product with dynamic price.
+     *
+     * Magento adds the prices of the selected products and ignores a custom price of the bundle product itself. A fixed
+     * price is divided among the selected products in proportion to their prices.
+     *
+     * @param Item $item
+     * @param CalculationInterface $calculation
+     *
+     * @return void
+     * @throws LocalizedException
+     */
+    private function setBundlePrices(Item $item, CalculationInterface $calculation): void
+    {
+        $product = $item->getProduct();
+        $priceModel = $product->getPriceModel();
+
+        $childItems = [];
+        $childPrices = [];
+        $total = 0.;
+
+        foreach ($item->getChildren() as $childItem) {
+            if ($childItem instanceof Item && ! $childItem->isDeleted()) {
+                $childPrice = $this->priceCurrency->convert(
+                    $priceModel->getChildFinalPrice(
+                        $product,
+                        $item->getQty(),
+                        $childItem->getProduct(),
+                        $childItem->getQty()
+                    )
+                );
+
+                $childItems[] = $childItem;
+                $childPrices[] = $childPrice;
+                $total += $childPrice * (float)$childItem->getQty();
+            }
+        }
+
+        $fixedPrice = $calculation instanceof CalculationDataInterface ? $calculation->getPrice() : null;
+        $prices = $calculation->getProductPrices($product);
+
+        if ($fixedPrice !== null) {
+            $calculatedTotal = $prices->getCatalogPrice() ?? $prices->getFinalPrice()->getValue();
+            $factor = $total > 0 ? $calculatedTotal / $total : 0.;
+        } else {
+            $oldPrice = $prices->getOldPrice()?->getValue() ?? 0.;
+            $factor = $calculation instanceof CalculationDataInterface ?
+                $this->getDiscountFactor($calculation->getDiscount() ?? 0) :
+                ($oldPrice > 0 ? $prices->getFinalPrice()->getValue() / $oldPrice : 1.);
+            $calculatedTotal = null;
+        }
+
+        $this->removeItemCustomPrice($item);
+
+        $singleItem = null;
+        $rest = $calculatedTotal ?? 0.;
+
+        foreach ($childItems as $key => $childItem) {
+            $childPrice = $this->priceCurrency->roundPrice($childPrices[ $key ] * $factor);
+            $rest -= $childPrice * (float)$childItem->getQty();
+
+            $this->setItemCustomPriceValue($childItem, $childPrice);
+
+            if ((float)$childItem->getQty() === 1. && $childPrice > 0) {
+                $singleItem = [$childItem, $childPrice];
+            }
+        }
+
+        // rounding differences of a fixed price
+        if ($calculatedTotal !== null && $singleItem !== null) {
+            $this->setItemCustomPriceValue(
+                $singleItem[ 0 ],
+                max(0., $this->priceCurrency->roundPrice($singleItem[ 1 ] + $rest))
+            );
+        }
+    }
+
+    /**
+     * Returns the part of the price that is left after the discount.
+     *
+     * @param int $discount in percent
+     *
+     * @return float
+     */
+    private function getDiscountFactor(int $discount): float
+    {
+        return (100 - max(0, min(100, $discount))) / 100;
     }
 
     /**
@@ -333,7 +547,7 @@ class Data
             return $prices;
         }
 
-        $factor = (100 - max(0, min(100, $discount))) / 100;
+        $factor = $this->getDiscountFactor($discount);
 
         $prices->setCatalogPrice($this->priceCurrency->roundPrice($finalPrice->getValue() * $factor));
         $prices->setFinalPrice($this->scaleAmount($finalAmount, $factor));

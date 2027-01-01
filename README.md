@@ -23,6 +23,10 @@ of the store and with the tax if the store shows prices with tax; the cart gets 
 
 Supported are simple, virtual, downloadable, configurable (also the prices of the selected product) and bundle products.
 
+For stores with a Hyvä theme, install
+[Infrangible Catalog Product Price Calculation Hyvä](https://www.infrangible.dev/modules/catalog-product-price-calculation-hyva)
+(`infrangible/m2-catalog-product-price-calculation-hyva`) as well.
+
 ## Configuration
 
 Stores > Configuration > Infrangible Solutions > Catalog Product Price Calculation > General:

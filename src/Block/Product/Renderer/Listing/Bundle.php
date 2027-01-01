@@ -33,8 +33,13 @@ class Bundle extends AbstractRenderer
         $finalPrice = $product->getPriceInfo()->getPrice(FinalPrice::PRICE_CODE);
 
         if ($finalPrice instanceof FinalPrice) {
-            $prices[ 'minPrice' ] = ['amount' => $this->getNumber($finalPrice->getMinimalPrice()->getValue())];
-            $prices[ 'maxPrice' ] = ['amount' => $this->getNumber($finalPrice->getMaximalPrice()->getValue())];
+            $minimalPrice = $finalPrice->getMinimalPrice();
+            $maximalPrice = $finalPrice->getMaximalPrice();
+
+            $prices[ 'baseMinPrice' ] = ['amount' => $this->getNumber($minimalPrice->getBaseAmount())];
+            $prices[ 'minPrice' ] = ['amount' => $this->getNumber($minimalPrice->getValue())];
+            $prices[ 'baseMaxPrice' ] = ['amount' => $this->getNumber($maximalPrice->getBaseAmount())];
+            $prices[ 'maxPrice' ] = ['amount' => $this->getNumber($maximalPrice->getValue())];
         }
 
         return $prices;

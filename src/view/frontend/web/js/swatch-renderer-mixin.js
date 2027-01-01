@@ -6,8 +6,10 @@
 
 define([
     'jquery',
-    'Infrangible_CatalogProductPriceCalculation/js/model/calculation'
-], function ($, calculation) {
+    'Infrangible_CatalogProductPriceCalculation/js/model/calculation',
+    'Infrangible_CatalogProductPriceCalculation/js/model/option-prices',
+    'Infrangible_CatalogProductPriceCalculation/js/price-box'
+], function ($, calculation, getOptionPrices) {
     'use strict';
 
     /**
@@ -88,7 +90,7 @@ define([
                 }
 
                 if (optionPriceCode !== undefined) {
-                    jsonConfig.optionPrices = calculatedOptionPrices[optionPriceCode];
+                    jsonConfig.optionPrices = getOptionPrices(calculatedOptionPrices, this.activeCalculationCodes);
                     selectedCalculationCode = optionPriceCode;
                 }
 

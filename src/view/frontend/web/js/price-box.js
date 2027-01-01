@@ -7,8 +7,9 @@
 define([
     'jquery',
     'Infrangible_CatalogProductPriceCalculation/js/model/calculation',
+    'Infrangible_CatalogProductPriceCalculation/js/model/bundle-price',
     'Magento_Catalog/js/price-box'
-], function ($, calculation) {
+], function ($, calculation, getBundlePrice) {
     'use strict';
 
     return $.widget('infrangible.priceBox', $.mage.priceBox, {
@@ -23,6 +24,7 @@ define([
 
         activeCalculationCode: null,
         activeCalculationCodes: null,
+        bundlePrices: null,
 
         _init: function () {
             if (!this.options.priceConfig) {
@@ -53,6 +55,11 @@ define([
         updatePrice: function (newPrices) {
             const selectedCalculationCode = this.updateCalculationPrices();
 
+            if (this.activeCalculationCode !== selectedCalculationCode && selectedCalculationCode !== undefined) {
+                // Magento only updates the prices that options change, for example not the price range of bundles
+                this.cache.displayPrices = $.extend(true, {}, this.options.prices);
+            }
+
             if (newPrices !== undefined || this.activeCalculationCode !== selectedCalculationCode) {
                 this._super(newPrices);
 
@@ -66,6 +73,56 @@ define([
             this._super();
 
             this.activeCalculationCode = selectedCalculationCode;
+        },
+
+        /**
+         * Shows the prices. The price of the selected products of a bundle product is calculated from the normal one.
+         */
+        reloadPrice: function () {
+            const displayPrices = this.cache.displayPrices,
+                normalPrices = this.options.priceConfig.calculatedPrices['default'],
+                bundlePrices = this.bundlePrices;
+
+            if (!bundlePrices || bundlePrices === normalPrices || !displayPrices) {
+                this._super();
+
+                return;
+            }
+
+            this.cache.displayPrices = $.extend(true, {}, displayPrices);
+
+            [['finalPrice', 'minPrice', 'maxPrice'], ['basePrice', 'baseMinPrice', 'baseMaxPrice']].forEach(
+                function (priceCodes) {
+                    const price = this.cache.displayPrices[priceCodes[0]],
+                        getRange = function (prices) {
+                            return {min: prices[priceCodes[1]].amount, max: prices[priceCodes[2]].amount};
+                        };
+
+                    if (price) {
+                        price.amount = getBundlePrice(price.amount, getRange(normalPrices), getRange(bundlePrices));
+                    }
+                },
+                this
+            );
+
+            this._super();
+
+            this.cache.displayPrices = displayPrices;
+        },
+
+        /**
+         * Checks if the prices are the ones of a bundle product, which has a price range.
+         *
+         * @param {Object} calculatedPrices
+         *
+         * @return {Boolean}
+         */
+        isBundle: function (calculatedPrices) {
+            const normalPrices = calculatedPrices['default'];
+
+            return Boolean(normalPrices) && ['minPrice', 'baseMinPrice'].every(function (priceCode) {
+                return normalPrices[priceCode];
+            });
         },
 
         /**
@@ -94,7 +151,17 @@ define([
                 return undefined;
             }
 
-            this.options.prices = calculatedPrices[activeCalculationCode];
+            if (this.isBundle(calculatedPrices)) {
+                // the prices of the selected products are added to the normal prices, see reloadPrice()
+                this.options.prices = $.extend({}, this.options.prices);
+                this.bundlePrices = calculatedPrices[activeCalculationCode];
+
+                ['minPrice', 'baseMinPrice', 'maxPrice', 'baseMaxPrice'].forEach(function (priceCode) {
+                    this.options.prices[priceCode] = this.bundlePrices[priceCode];
+                }, this);
+            } else {
+                this.options.prices = calculatedPrices[activeCalculationCode];
+            }
 
             if (calculatedTierPrices) {
                 this.options.priceConfig.tierPrices = calculatedTierPrices[activeCalculationCode];

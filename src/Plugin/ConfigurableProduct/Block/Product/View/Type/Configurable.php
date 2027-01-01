@@ -59,7 +59,8 @@ class Configurable
             return $result;
         }
 
-        $config = $this->configHelper->processConfig($config, $subject->getProduct());
+        $product = $subject->getProduct();
+        $config = $this->configHelper->processConfig($config, $product);
 
         $calculatedOptionPrices = [];
 
@@ -67,7 +68,8 @@ class Configurable
             $usedProductId = $this->variables->intValue($usedProduct->getId());
 
             foreach ($this->helper->getCalculations() as $calculation) {
-                if (! $calculation->hasProductCalculation($usedProduct)) {
+                // a calculation of the configurable product is for all of its products
+                if (! $this->helper->hasCalculation($calculation, $product, $usedProduct)) {
                     continue;
                 }
 
